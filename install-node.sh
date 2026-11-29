@@ -3,17 +3,18 @@ set -Eeuo pipefail
 IFS=$'\n\t'
 
 readonly INSTALLER_VERSION="2.5.0"
-readonly XRAY_VERSION="${XRAY_VERSION:-26.3.27}"
+readonly CORE_VERSION="${XRAY_VERSION:-26.3.27}"
 readonly TRUSTED_IP="${TRUSTED_IP:-91.107.178.21}"
-readonly MARZBAN_NODE_DIR="${MARZBAN_NODE_DIR:-${HOME}/Marzban-node}"
-readonly MARZBAN_DATA_DIR="${MARZBAN_DATA_DIR:-/var/lib/marzban}"
-readonly MARZBAN_NODE_DATA_DIR="${MARZBAN_NODE_DATA_DIR:-/var/lib/marzban-node}"
-readonly XRAY_DIR="${MARZBAN_DATA_DIR}/xray-core"
-readonly ASSETS_DIR="${MARZBAN_DATA_DIR}/assets"
-readonly HAGEZI_UPDATER_URL="https://raw.githubusercontent.com/KAJOOSH/node/6d007f02073aae2f166dae45d1fc12d59213d81e/update-tif-medium.sh"
+readonly NODE_WORK_DIR="${MARZBAN_NODE_DIR:-${HOME}/Marzban-node}"
+readonly SHARED_DATA_DIR="${MARZBAN_DATA_DIR:-/var/lib/marzban}"
+readonly NODE_DATA_DIR="${MARZBAN_NODE_DATA_DIR:-/var/lib/marzban-node}"
+readonly CORE_DIR="${SHARED_DATA_DIR}/xray-core"
+readonly ASSETS_DIR="${SHARED_DATA_DIR}/assets"
+readonly HAGEZI_UPDATER_URL="https://raw.githubusercontent.com/KAJOOSH/node/refs/heads/main/update-tif-medium.sh"
+readonly HAGEZI_UPDATER_SHA256="8f0282aed6a7ad73ef23aaebbb984430aa69163ab2f38cde629862b948edf5f5"
 readonly HAGEZI_ASSET_INDEX=".hagezi-assets.sha256"
 readonly CLIENT_CERT_URL="https://raw.githubusercontent.com/KAJOOSH/node/refs/heads/main/certificate/ssl_client_cert.pem"
-readonly CLIENT_CERT_FILE="${MARZBAN_NODE_DATA_DIR}/ssl_client_cert.pem"
+readonly CLIENT_CERT_FILE="${NODE_DATA_DIR}/ssl_client_cert.pem"
 readonly STATE_DIR="${INSTALLER_STATE_DIR:-/var/lib/marzban-node-installer}"
 readonly STATE_FILE="${STATE_DIR}/completed.stages"
 readonly SETTINGS_FILE="${STATE_DIR}/settings.conf"
@@ -214,7 +215,7 @@ ui_refresh() {
     if (( log_lines > UI_LOG_LINES )); then log_lines="$UI_LOG_LINES"; fi
     printf '\033[H'
     printf '%b+%s+%b\n' "$C_CYAN" "$(repeat_char '-' "$((width-2))")" "$C_RESET"
-    printf '%b|%b %b%-*s%b %b|%b\n' "$C_CYAN" "$C_RESET" "$C_BOLD" "$((inner-1))" "Marzban Node Installer v${INSTALLER_VERSION}" "$C_RESET" "$C_CYAN" "$C_RESET"
+    printf '%b|%b %b%-*s%b %b|%b\n' "$C_CYAN" "$C_RESET" "$C_BOLD" "$((inner-1))" "Routing Node Installer v${INSTALLER_VERSION}" "$C_RESET" "$C_CYAN" "$C_RESET"
     printf '%b+%s+%b\n' "$C_CYAN" "$(repeat_char '-' "$((width-2))")" "$C_RESET"
     printf '%b|%b Overall  %b[%s]%b %3d%% %s  Elapsed %-8s%b|%b\n' "$C_CYAN" "$C_RESET" "$C_MAGENTA" "$bar" "$C_RESET" "$pct" "$spinner" "$(format_duration "$elapsed")" "$C_CYAN" "$C_RESET"
     printf '%b|%b Stage    %02d/%02d  %-*s%b|%b\n' "$C_CYAN" "$C_RESET" "$CURRENT_STAGE_NUMBER" "$TOTAL_STAGES" "$((inner-16))" "$(truncate_line "$CURRENT_STAGE_TITLE" "$((inner-16))")" "$C_CYAN" "$C_RESET"
@@ -401,7 +402,7 @@ run_cmd() {
 
 usage() {
     cat <<EOF_USAGE
-Marzban Node Installer v${INSTALLER_VERSION}
+Routing Node Installer v${INSTALLER_VERSION}
 Usage:
   bash $0
   bash $0 --restart
@@ -445,8 +446,8 @@ fi
 source "$OS_RELEASE_FILE"
 [[ "${ID:-}" == ubuntu ]] || { printf 'Ubuntu is required. Detected: %s\n' "${PRETTY_NAME:-unknown}" >&2; exit 1; }
 case "$(uname -m)" in
-    x86_64|amd64) XRAY_ARCHIVE="Xray-linux-64.zip" ;;
-    aarch64|arm64) XRAY_ARCHIVE="Xray-linux-arm64-v8a.zip" ;;
+    x86_64|amd64) CORE_ARCHIVE="Xray-linux-64.zip" ;;
+    aarch64|arm64) CORE_ARCHIVE="Xray-linux-arm64-v8a.zip" ;;
     *) printf 'Unsupported CPU architecture: %s\n' "$(uname -m)" >&2; exit 1 ;;
 esac
 [[ "$APT_LOCK_TIMEOUT" =~ ^[0-9]+$ ]] || { printf 'APT_LOCK_TIMEOUT must be an integer.\n' >&2; exit 1; }
@@ -465,7 +466,7 @@ init_state_storage() {
     fi
     chmod 0600 "$RUN_LOG" 2>/dev/null || "${SUDO[@]}" chmod 0600 "$RUN_LOG"
     STATE_READY=true
-    internal_log INFO "Marzban Node Installer v$INSTALLER_VERSION"
+    internal_log INFO "Routing Node Installer v$INSTALLER_VERSION"
 }
 
 mark_stage_done() {
@@ -891,38 +892,47 @@ verify_speedtest() {
     command -v speedtest >/dev/null 2>&1
 }
 
-prepare_marzban_repo() {
-    CURRENT_ACTION="Preparing Marzban Node repository"; set_stage_progress 25
-    if [[ -d "$MARZBAN_NODE_DIR/.git" ]]; then
-        run_cmd git -C "$MARZBAN_NODE_DIR" fetch --prune origin
-        run_cmd git -C "$MARZBAN_NODE_DIR" pull --ff-only
-    elif [[ -e "$MARZBAN_NODE_DIR" ]]; then
-        log_warn "$MARZBAN_NODE_DIR exists and is not a Git repository."
+prepare_node_repo() {
+    CURRENT_ACTION="Preparing the node service repository"; set_stage_progress 25
+    if [[ -d "$NODE_WORK_DIR/.git" ]]; then
+        run_cmd git -C "$NODE_WORK_DIR" fetch --prune origin
+        run_cmd git -C "$NODE_WORK_DIR" pull --ff-only
+    elif [[ -e "$NODE_WORK_DIR" ]]; then
+        log_warn "$NODE_WORK_DIR exists and is not a Git repository."
     else
-        run_cmd git clone --depth 1 https://github.com/Gozargah/Marzban-node "$MARZBAN_NODE_DIR"
+        run_cmd git clone --depth 1 https://github.com/Gozargah/Marzban-node "$NODE_WORK_DIR"
     fi
     set_stage_progress 90
 }
 
-verify_marzban_repo() { [[ -d "$MARZBAN_NODE_DIR" ]]; }
+verify_node_repo() { [[ -d "$NODE_WORK_DIR" ]]; }
 
 install_hagezi_assets() {
-    local updater
+    local updater updater_source digest
     updater="$(mktemp)"
     cleanup_files+=("$updater")
-    download_url "$HAGEZI_UPDATER_URL" "$updater" || fatal "Unable to download the HaGeZi updater."
+    updater_source="$(dirname -- "${BASH_SOURCE[0]:-./install-node.sh}")/update-tif-medium.sh"
+    if [[ -f "$updater_source" && -r "$updater_source" ]]; then
+        cp -- "$updater_source" "$updater" || fatal "Unable to copy the HaGeZi updater."
+    fi
+    digest="$(sha256sum < "$updater")"
+    if [[ "${digest%% *}" != "$HAGEZI_UPDATER_SHA256" ]]; then
+        download_url "$HAGEZI_UPDATER_URL" "$updater" || fatal "Unable to download the HaGeZi updater."
+        digest="$(sha256sum < "$updater")"
+        [[ "${digest%% *}" == "$HAGEZI_UPDATER_SHA256" ]] || fatal "The HaGeZi updater failed SHA-256 verification."
+    fi
     run_cmd "${SUDO[@]}" env "HAGEZI_FORCE_IPV4=$NETWORK_FORCE_IPV4" bash "$updater" --assets-dir "$ASSETS_DIR"
 }
 
 install_assets() {
-    CURRENT_ACTION="Preparing Xray assets"; set_stage_progress 15
+    CURRENT_ACTION="Preparing GeoData files"; set_stage_progress 15
     run_cmd "${SUDO[@]}" mkdir -p "$ASSETS_DIR"
     download_atomic https://github.com/v2fly/domain-list-community/releases/latest/download/dlc.dat "$ASSETS_DIR/geosite.dat"
     CURRENT_ACTION="Downloading GeoIP"; set_stage_progress 45
     download_atomic https://github.com/v2fly/geoip/releases/latest/download/geoip.dat "$ASSETS_DIR/geoip.dat"
     CURRENT_ACTION="Downloading Iran routing data"; set_stage_progress 70
     download_atomic https://github.com/bootmortis/iran-hosted-domains/releases/latest/download/iran.dat "$ASSETS_DIR/iran.dat"
-    CURRENT_ACTION="Installing the complete HaGeZi Xray archive"; set_stage_progress 82
+    CURRENT_ACTION="Installing the complete HaGeZi GeoData archive"; set_stage_progress 82
     install_hagezi_assets
     set_stage_progress 92
 }
@@ -944,7 +954,7 @@ verify_assets() {
 
 install_client_certificate() {
     CURRENT_ACTION="Installing SSL client certificate"; set_stage_progress 30
-    run_cmd "${SUDO[@]}" mkdir -p "$MARZBAN_NODE_DATA_DIR"
+    run_cmd "${SUDO[@]}" mkdir -p "$NODE_DATA_DIR"
     download_atomic "$CLIENT_CERT_URL" "$CLIENT_CERT_FILE" 0644
     CURRENT_ACTION="Validating SSL client certificate"; set_stage_progress 78
     "${SUDO[@]}" grep -q -- 'BEGIN CERTIFICATE' "$CLIENT_CERT_FILE" || fatal "Downloaded SSL client certificate is not a PEM certificate."
@@ -955,42 +965,42 @@ verify_client_certificate() {
     "${SUDO[@]}" test -s "$CLIENT_CERT_FILE" && "${SUDO[@]}" grep -q -- 'BEGIN CERTIFICATE' "$CLIENT_CERT_FILE"
 }
 
-get_installed_xray_version() {
-    local xray_bin="$XRAY_DIR/xray"
-    [[ -x "$xray_bin" ]] || return 1
-    "$xray_bin" version 2>/dev/null | awk 'NR==1 {print $2}'
+get_installed_core_version() {
+    local core_bin="$CORE_DIR/xray"
+    [[ -x "$core_bin" ]] || return 1
+    "$core_bin" version 2>/dev/null | awk 'NR==1 {print $2}'
 }
 
-install_xray_core() {
-    local current_version zip_tmp extract_dir xray_bin installed_version
-    xray_bin="$XRAY_DIR/xray"
-    current_version="$(get_installed_xray_version || true)"
-    if [[ "$current_version" == "$XRAY_VERSION" || "$current_version" == "v$XRAY_VERSION" ]]; then return 0; fi
+install_routing_core() {
+    local current_version zip_tmp extract_dir core_bin installed_version
+    core_bin="$CORE_DIR/xray"
+    current_version="$(get_installed_core_version || true)"
+    if [[ "$current_version" == "$CORE_VERSION" || "$current_version" == "v$CORE_VERSION" ]]; then return 0; fi
     zip_tmp="$(mktemp --suffix=.zip)"
     extract_dir="$(mktemp -d)"
     cleanup_files+=("$zip_tmp" "$extract_dir")
-    CURRENT_ACTION="Downloading Xray-core v$XRAY_VERSION"; set_stage_progress 20
-    download_url "https://github.com/XTLS/Xray-core/releases/download/v${XRAY_VERSION}/${XRAY_ARCHIVE}" "$zip_tmp" || fatal "Unable to download Xray-core v${XRAY_VERSION}."
-    CURRENT_ACTION="Extracting Xray-core"; set_stage_progress 55
+    CURRENT_ACTION="Downloading routing core v$CORE_VERSION"; set_stage_progress 20
+    download_url "https://github.com/XTLS/Xray-core/releases/download/v${CORE_VERSION}/${CORE_ARCHIVE}" "$zip_tmp" || fatal "Unable to download routing core v${CORE_VERSION}."
+    CURRENT_ACTION="Extracting the routing core"; set_stage_progress 55
     run_cmd unzip -q -o "$zip_tmp" xray -d "$extract_dir"
-    [[ -s "$extract_dir/xray" ]] || fatal "Xray archive does not contain the xray executable."
-    run_cmd "${SUDO[@]}" mkdir -p "$XRAY_DIR"
-    run_cmd "${SUDO[@]}" install -m 0755 "$extract_dir/xray" "$xray_bin"
-    installed_version="$(get_installed_xray_version || true)"
-    [[ -n "$installed_version" ]] || fatal "Installed Xray executable could not be validated."
+    [[ -s "$extract_dir/xray" ]] || fatal "The archive does not contain the routing core executable."
+    run_cmd "${SUDO[@]}" mkdir -p "$CORE_DIR"
+    run_cmd "${SUDO[@]}" install -m 0755 "$extract_dir/xray" "$core_bin"
+    installed_version="$(get_installed_core_version || true)"
+    [[ -n "$installed_version" ]] || fatal "Could not verify the installed routing core executable."
     set_stage_progress 92
 }
 
-verify_xray_core() {
+verify_routing_core() {
     local current_version
-    current_version="$(get_installed_xray_version || true)"
-    [[ "$current_version" == "$XRAY_VERSION" || "$current_version" == "v$XRAY_VERSION" ]]
+    current_version="$(get_installed_core_version || true)"
+    [[ "$current_version" == "$CORE_VERSION" || "$current_version" == "v$CORE_VERSION" ]]
 }
 
 generate_compose() {
-    local compose_file="$MARZBAN_NODE_DIR/docker-compose.yml" tmp
+    local compose_file="$NODE_WORK_DIR/docker-compose.yml" tmp
     CURRENT_ACTION="Generating Docker Compose configuration"; set_stage_progress 25
-    mkdir -p "$MARZBAN_NODE_DIR"
+    mkdir -p "$NODE_WORK_DIR"
     tmp="$(mktemp)"
     cleanup_files+=("$tmp")
     cat > "$tmp" <<'YAML'
@@ -1007,7 +1017,7 @@ services:
       XRAY_ASSETS_PATH: "/usr/local/share/xray"
       SERVICE_PROTOCOL: "rest"
 YAML
-    local node_source="${MARZBAN_NODE_DATA_DIR//\$/\$\$}" assets_source="${ASSETS_DIR//\$/\$\$}" data_source="${MARZBAN_DATA_DIR//\$/\$\$}"
+    local node_source="${NODE_DATA_DIR//\$/\$\$}" assets_source="${ASSETS_DIR//\$/\$\$}" data_source="${SHARED_DATA_DIR//\$/\$\$}"
     cat >> "$tmp" <<YAML
     volumes:
       - type: bind
@@ -1030,25 +1040,25 @@ YAML
 }
 
 verify_compose() {
-    local compose_file="$MARZBAN_NODE_DIR/docker-compose.yml"
+    local compose_file="$NODE_WORK_DIR/docker-compose.yml"
     [[ -s "$compose_file" ]] && "${SUDO[@]}" docker compose -f "$compose_file" config -q >/dev/null 2>&1
 }
 
-verify_marzban_node_running() {
-    local compose_file="$MARZBAN_NODE_DIR/docker-compose.yml"
+verify_node_running() {
+    local compose_file="$NODE_WORK_DIR/docker-compose.yml"
     [[ -s "$compose_file" ]] || return 1
     "${SUDO[@]}" docker compose -f "$compose_file" ps --status running --services 2>/dev/null | grep -qx marzban-node
 }
 
-start_marzban_node() {
-    local compose_file="$MARZBAN_NODE_DIR/docker-compose.yml" attempt node_log_tmp
-    CURRENT_ACTION="Pulling Marzban Node image"; set_stage_progress 18
+start_node() {
+    local compose_file="$NODE_WORK_DIR/docker-compose.yml" attempt node_log_tmp
+    CURRENT_ACTION="Pulling the node service image"; set_stage_progress 18
     run_cmd "${SUDO[@]}" docker compose -f "$compose_file" pull
-    CURRENT_ACTION="Starting Marzban Node"; set_stage_progress 58
+    CURRENT_ACTION="Starting the routing node"; set_stage_progress 58
     run_cmd "${SUDO[@]}" docker compose -f "$compose_file" up -d --remove-orphans
-    CURRENT_ACTION="Waiting for Marzban Node"; set_stage_progress 82
+    CURRENT_ACTION="Waiting for the routing node"; set_stage_progress 82
     for attempt in 1 2 3 4 5 6 7 8 9 10; do
-        if verify_marzban_node_running; then
+        if verify_node_running; then
             run_cmd "${SUDO[@]}" docker compose -f "$compose_file" exec -T marzban-node sh -c '
                 assets_dir="$1"
                 index="$assets_dir/$2"
@@ -1057,7 +1067,7 @@ start_marzban_node() {
                     test -r "$assets_dir/$file" || exit 1
                 done < "$index"
             ' sh /usr/local/share/xray "$HAGEZI_ASSET_INDEX" \
-                || fatal "The Marzban Node container cannot read all installed HaGeZi assets."
+                || fatal "The routing node container cannot read all installed HaGeZi assets."
             return 0
         fi
         sleep 2
@@ -1068,13 +1078,13 @@ start_marzban_node() {
     LAST_COMMAND_LOG="$node_log_tmp"
     LAST_COMMAND_TEXT="docker compose logs marzban-node"
     LAST_COMMAND_RC=1
-    fatal "Marzban Node container did not remain in running state."
+    fatal "The routing node container stopped."
 }
 
 STAGE_KEYS=(base_dependencies docker security speedtest repository assets client_certificate xray_core compose marzban_node)
-STAGE_TITLES=("Base packages / APT" "Docker + Compose" "UFW security" "Ookla Speedtest" "Marzban Node repository" "Xray geo assets" "SSL client certificate" "Xray-core" "Docker Compose file" "Start Marzban Node")
-STAGE_RUNNERS=(install_base_dependencies install_docker apply_security_choice install_speedtest prepare_marzban_repo install_assets install_client_certificate install_xray_core generate_compose start_marzban_node)
-STAGE_VERIFIERS=(verify_base_dependencies verify_docker verify_security_choice verify_speedtest verify_marzban_repo verify_assets verify_client_certificate verify_xray_core verify_compose verify_marzban_node_running)
+STAGE_TITLES=("Base packages / APT" "Docker + Compose" "UFW security" "Ookla Speedtest" "Node service repository" "GeoData files" "SSL client certificate" "Routing core" "Docker Compose file" "Start routing node")
+STAGE_RUNNERS=(install_base_dependencies install_docker apply_security_choice install_speedtest prepare_node_repo install_assets install_client_certificate install_routing_core generate_compose start_node)
+STAGE_VERIFIERS=(verify_base_dependencies verify_docker verify_security_choice verify_speedtest verify_node_repo verify_assets verify_client_certificate verify_routing_core verify_compose verify_node_running)
 TOTAL_STAGES="${#STAGE_KEYS[@]}"
 
 reconcile_checkpoints() {
@@ -1103,7 +1113,7 @@ count_completed_stages() {
 
 show_status() {
     local i key title verifier status
-    printf '\nMarzban Node Installer v%s\n\n' "$INSTALLER_VERSION"
+    printf '\nRouting Node Installer v%s\n\n' "$INSTALLER_VERSION"
     for (( i=0; i<TOTAL_STAGES; i++ )); do
         key="${STAGE_KEYS[$i]}"; title="${STAGE_TITLES[$i]}"; verifier="${STAGE_VERIFIERS[$i]}"
         if stage_is_marked "$key"; then if "$verifier"; then status=DONE; else status=STALE; fi; else status=PENDING; fi
@@ -1152,7 +1162,7 @@ show_summary() {
     CURRENT_STAGE_TITLE="Installation complete"
     CURRENT_STAGE_NUMBER="$TOTAL_STAGES"
     STAGE_PROGRESS=100
-    CURRENT_ACTION="Marzban Node is installed and running"
+    CURRENT_ACTION="The routing node is installed and running"
     set_progress_detail "All ${TOTAL_STAGES} steps completed"
     ui_refresh COMPLETE
     ip="$(curl -4fsS --connect-timeout 5 --max-time 10 https://api.ipify.org 2>/dev/null || true)"

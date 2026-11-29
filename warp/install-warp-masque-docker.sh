@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# Cloudflare WARP MASQUE Docker Installer v2
+# Containerized network connector installer v2
 #
 # This script:
 #   - Installs Docker Engine and Docker Compose on Ubuntu
@@ -146,7 +146,7 @@ connect_warp_with_retries() {
     local attempt
 
     for attempt in $(seq 1 "${max_attempts}"); do
-        log "WARP connection attempt ${attempt}/${max_attempts}"
+        log "Tunnel connection attempt ${attempt}/${max_attempts}"
 
         # Reset any incomplete connection left by the container entrypoint
         # or by a previous transient MASQUE connection attempt.
@@ -169,7 +169,7 @@ connect_warp_with_retries() {
             return 0
         fi
 
-        echo "WARP did not connect on attempt ${attempt}."
+        echo "The tunnel did not connect on attempt ${attempt}."
         docker exec "${CONTAINER_NAME}" \
             warp-cli --accept-tos status 2>/dev/null || true
 
@@ -220,7 +220,7 @@ if [[ "${ID:-}" != "ubuntu" ]]; then
 fi
 
 echo "============================================================"
-echo " Cloudflare WARP MASQUE Docker Installer v2"
+echo " Containerized network connector installer v2"
 echo "============================================================"
 echo
 echo "Operating system: ${PRETTY_NAME}"
@@ -236,11 +236,11 @@ HAS_LICENSE="no"
 WARP_LICENSE=""
 
 echo
-if confirm_yes_no "Do you have a WARP+ Unlimited license key?" "no"; then
+if confirm_yes_no "Do you have a premium service license key?" "no"; then
     HAS_LICENSE="yes"
 
     while [[ -z "${WARP_LICENSE}" ]]; do
-        read -r -s -p "Enter your WARP+ Unlimited license key: " WARP_LICENSE
+        read -r -s -p "Enter your premium service license key: " WARP_LICENSE
         echo
 
         if [[ -z "${WARP_LICENSE}" ]]; then
@@ -248,7 +248,7 @@ if confirm_yes_no "Do you have a WARP+ Unlimited license key?" "no"; then
         fi
     done
 else
-    echo "Continuing with the standard free WARP account."
+    echo "Continuing with the standard account."
 fi
 
 # ---------------------------------------------------------------------------
@@ -307,7 +307,7 @@ docker compose version
 # inside the isolated container network namespace.
 # ---------------------------------------------------------------------------
 
-log "Disabling any WARP service running directly on the host"
+log "Disabling the host connector service if it is running"
 
 if command -v warp-cli >/dev/null 2>&1; then
     warp-cli disconnect >/dev/null 2>&1 || true
@@ -362,7 +362,7 @@ fi
 # ---------------------------------------------------------------------------
 #
 # The SOCKS5 proxy is bound only to 127.0.0.1 on the host. It is therefore
-# available to local services such as Xray, but it is not exposed publicly.
+# available to the local routing service, but it is not exposed publicly.
 #
 # Persistent WARP registration data is stored under:
 #   /opt/warp-masque/data
@@ -413,11 +413,11 @@ chmod 600 compose.yaml
 # Pull and start the container
 # ---------------------------------------------------------------------------
 
-log "Pulling the WARP container image"
+log "Pulling the connector image"
 
 docker compose pull
 
-log "Starting the WARP container"
+log "Starting the connector container"
 
 docker compose up -d
 
@@ -425,10 +425,10 @@ docker compose up -d
 # Wait for warp-cli to become available
 # ---------------------------------------------------------------------------
 
-log "Waiting for the WARP service inside the container"
+log "Waiting for the connector service"
 
 if ! wait_for_warp_cli; then
-    echo "ERROR: The WARP service did not become ready."
+    echo "ERROR: The connector service did not become ready."
     docker logs --tail 200 "${CONTAINER_NAME}" || true
     exit 1
 fi
@@ -438,7 +438,7 @@ fi
 # ---------------------------------------------------------------------------
 #
 # warp-cli may answer before the image entrypoint has completed registration,
-# route setup, GOST startup, and its initial WARP connection attempt. Running
+# route setup, GOST startup, and its initial Tunnel connection attempt. Running
 # disconnect/set/connect too early can race with that initialization and leave
 # WARP in the Unable(HappyEyeballsFailed) state.
 # ---------------------------------------------------------------------------
@@ -453,7 +453,7 @@ sleep 15
 if ! docker exec "${CONTAINER_NAME}" \
     warp-cli --accept-tos registration show >/dev/null 2>&1; then
 
-    log "Creating a new WARP registration"
+    log "Creating a new service registration"
 
     docker exec "${CONTAINER_NAME}" \
         warp-cli --accept-tos registration new
@@ -471,14 +471,14 @@ docker exec "${CONTAINER_NAME}" \
 # ---------------------------------------------------------------------------
 
 if [[ "${HAS_LICENSE}" == "yes" ]]; then
-    log "Applying the WARP+ Unlimited license"
+    log "Applying the premium license"
 
     docker exec "${CONTAINER_NAME}" \
         warp-cli --accept-tos registration license "${WARP_LICENSE}"
 
     unset WARP_LICENSE
 else
-    log "Skipping WARP+ license activation"
+    log "Skipping premium license activation"
 fi
 
 # ---------------------------------------------------------------------------
@@ -494,10 +494,10 @@ fi
 # modify the host default route or the host SSH path.
 # ---------------------------------------------------------------------------
 
-log "Configuring MASQUE and connecting to Cloudflare WARP"
+log "Configuring the tunnel and connecting the service"
 
 if ! connect_warp_with_retries; then
-    echo "ERROR: WARP did not reach the Connected state after multiple attempts."
+    echo "ERROR: The tunnel did not reach the Connected state after multiple attempts."
     docker exec "${CONTAINER_NAME}" \
         warp-cli --accept-tos status || true
     docker logs --tail 250 "${CONTAINER_NAME}" || true
@@ -508,17 +508,17 @@ fi
 # Display account, connection, mode, and protocol information
 # ---------------------------------------------------------------------------
 
-log "Displaying WARP registration information"
+log "Displaying service registration information"
 
 docker exec "${CONTAINER_NAME}" \
     warp-cli --accept-tos registration show
 
-log "Displaying WARP connection status"
+log "Displaying tunnel connection status"
 
 docker exec "${CONTAINER_NAME}" \
     warp-cli --accept-tos status
 
-log "Displaying WARP mode and tunnel protocol"
+log "Displaying the connection mode and tunnel protocol"
 
 docker exec "${CONTAINER_NAME}" \
     warp-cli --accept-tos settings \
@@ -528,7 +528,7 @@ docker exec "${CONTAINER_NAME}" \
 # Verify SOCKS5 traffic through WARP
 # ---------------------------------------------------------------------------
 
-log "Testing the local SOCKS5 proxy through Cloudflare WARP"
+log "Testing the local SOCKS5 proxy through the tunnel"
 
 TRACE_OUTPUT="$(
     curl \
@@ -542,7 +542,7 @@ TRACE_OUTPUT="$(
 echo "${TRACE_OUTPUT}" | grep -E '^(ip|colo|warp)=' || true
 
 if ! grep -qE '^warp=(on|plus)$' <<< "${TRACE_OUTPUT}"; then
-    echo "ERROR: SOCKS5 traffic is not passing through WARP."
+    echo "ERROR: SOCKS5 traffic is not passing through the tunnel."
     docker logs --tail 200 "${CONTAINER_NAME}" || true
     exit 1
 fi
@@ -586,7 +586,7 @@ docker ps \
     --format 'table {{.Names}}\t{{.Status}}\t{{.Ports}}'
 
 # ---------------------------------------------------------------------------
-# Print the Xray outbound configuration and management commands
+# Print the routing outbound configuration and management commands
 # ---------------------------------------------------------------------------
 
 echo
@@ -597,11 +597,11 @@ echo
 echo "SOCKS5 address:    ${HOST_SOCKS_ADDRESS}"
 echo "SOCKS5 port:       ${HOST_SOCKS_PORT}"
 echo "Tunnel protocol:   MASQUE"
-echo "WARP tunnel mode:  Full tunnel inside Docker"
+echo "Connection mode:  Full tunnel inside Docker"
 echo "Persistent data:   ${INSTALL_DIR}/data"
 echo "License applied:   ${HAS_LICENSE}"
 echo
-echo "Xray outbound example:"
+echo "Routing outbound example:"
 echo
 
 cat <<JSON

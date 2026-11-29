@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-readonly RELEASES_URL="https://github.com/KAJOOSH/hagezi-xray-geosite/releases"
+readonly RELEASES_URL="https://github.com/KAJOOSH/HaGeZi-GeoData-blocklists/releases"
 readonly ARCHIVE="xray-assets.tar.gz"
 readonly ASSET_INDEX=".hagezi-assets.sha256"
 asset_names=()
@@ -10,8 +10,8 @@ usage() {
     cat <<'HELP'
 Usage: sudo bash update-tif-medium.sh [--container NAME | --assets-dir PATH]
 
-Run on the host that runs Marzban Node. With no options, the script finds
-the marzban-node Compose container, updates all published HaGeZi Xray assets, and restarts it.
+Run on the node host. By default, the script finds the Compose container,
+updates its HaGeZi GeoData files, and restarts it.
 Use --container if the host runs multiple nodes or uses a custom service name.
 Use --assets-dir to update a known directory without restarting a container.
 HELP
@@ -33,7 +33,7 @@ restart_node() {
     local container="$1" asset_dir="$2" status attempt asset
     local -a asset_paths=()
     for asset in "${asset_names[@]}"; do asset_paths+=("$asset_dir/$asset"); done
-    printf 'Restarting Marzban Node (%s)...\n' "$container"
+    printf 'Restarting the routing node (%s)...\n' "$container"
     docker container restart -- "$container" >/dev/null \
         || die "Files updated, but Docker could not restart container $container."
 
@@ -44,7 +44,7 @@ restart_node() {
         if [[ "$status" == running || "$status" == "running healthy" ]] &&
             docker container exec -- "$container" sh -c 'for path; do test -r "$path" || exit 1; done' \
                 sh "${asset_paths[@]}" 2>/dev/null; then
-            printf 'Marzban Node (%s) is running and can read all installed HaGeZi assets.\n' "$container"
+            printf 'The routing node (%s) is running and can read all installed HaGeZi assets.\n' "$container"
             return 0
         fi
         if (( attempt < 30 )); then sleep 2; fi
@@ -81,9 +81,9 @@ if [[ -z "$assets_dir" ]]; then
     if [[ -z "$container" ]]; then
         container_ids="$(docker ps -a --filter 'label=com.docker.compose.service=marzban-node' --format '{{.ID}}')" \
             || die "Unable to list Docker containers."
-        [[ -n "$container_ids" ]] || die "No Marzban Node Compose container found. Specify --container NAME."
+        [[ -n "$container_ids" ]] || die "No routing node Compose container found. Specify --container NAME."
         mapfile -t candidates <<< "$container_ids"
-        (( ${#candidates[@]} == 1 )) || die "Multiple Marzban Node containers found. Specify --container NAME."
+        (( ${#candidates[@]} == 1 )) || die "Multiple routing node containers found. Specify --container NAME."
         container="${candidates[0]}"
     fi
 
@@ -93,7 +93,7 @@ if [[ -z "$assets_dir" ]]; then
     container_assets="${asset_env#XRAY_ASSETS_PATH=}"
     container_assets="${container_assets:-/usr/local/share/xray}"
     container_assets="${container_assets%/}"
-    [[ "$container_assets" == /* ]] || die "XRAY_ASSETS_PATH must be an absolute container path."
+    [[ "$container_assets" == /* ]] || die "The assets directory must be an absolute container path."
 
     mounts="$(docker container inspect --format \
         '{{range .Mounts}}{{printf "%s\t%s\t%s\n" .Destination .Type .Source}}{{end}}' -- "$container")" \
@@ -134,7 +134,7 @@ payload="$work_dir/payload"
 mkdir -- "$payload"
 
 release_base="$RELEASES_URL/download/$tag"
-printf 'Downloading all HaGeZi Xray assets from %s...\n' "$tag"
+printf 'Downloading all HaGeZi GeoData files from %s...\n' "$tag"
 fetch -o "$work_dir/$ARCHIVE.sha256" "$release_base/$ARCHIVE.sha256" \
     || die "Unable to download the archive checksum for $tag."
 checksum_text="$(<"$work_dir/$ARCHIVE.sha256")"
@@ -167,17 +167,17 @@ while IFS=' ' read -r digest asset extra; do
     [[ "${members[$asset]:-}" == archive && -s "$payload/$asset" ]] || die "Missing or duplicate asset: $asset."
     members["$asset"]=verified
     if [[ -n "$container" && "${mount_targets[$container_assets/$asset]:-}" == 1 ]]; then
-        die "Bind the Xray assets directory instead of mounting $asset individually."
+        die "Bind the assets directory instead of mounting $asset individually."
     fi
     target="$assets_dir/$asset"
-    [[ ! -d "$target" || -L "$target" ]] || die "Cannot replace directory $target with an Xray asset."
+    [[ ! -d "$target" || -L "$target" ]] || die "Cannot replace directory $target with a GeoData file."
     asset_names+=("$asset")
 done < "$payload/checksums.sha256"
 (( ${#asset_names[@]} + 2 == ${#members[@]} )) || die "Some archive files have no checksum."
 [[ "${members[hagezi-tif.dat]:-}" == verified && "${members[hagezi-tif-ipv4.dat]:-}" == verified ]] \
     || die "The archive does not contain both core TIF assets."
 (cd "$payload" && sha256sum --strict --check --status checksums.sha256) \
-    || die "An Xray asset failed SHA-256 verification."
+    || die "A GeoData file failed SHA-256 verification."
 
 index="$assets_dir/$ASSET_INDEX"
 [[ ! -d "$index" || -L "$index" ]] || die "Cannot write the installed asset index to $index."
@@ -188,9 +188,9 @@ for asset in "${asset_names[@]}"; do
 done
 mv -fT -- "$payload/checksums.sha256" "$index"
 
-printf 'Installed %s HaGeZi Xray assets from %s at %s\n' "${#asset_names[@]}" "$tag" "$assets_dir"
+printf 'Installed %s HaGeZi GeoData files from %s at %s\n' "${#asset_names[@]}" "$tag" "$assets_dir"
 if [[ -n "$container" ]]; then
     restart_node "$container" "$container_assets"
 else
-    printf 'Reload Xray to apply updated files used by active routing rules.\n'
+    printf 'Reload the routing core to apply updated files used by active routing rules.\n'
 fi

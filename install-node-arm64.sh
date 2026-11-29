@@ -56,4 +56,4 @@ sleep 10;
 
 sudo cat /var/lib/marzban-node/ssl_cert.pem
 
-sudo echo -e $'\e[32mMarzban Node is Up and Running successfully.\e[0m'
+sudo echo -e $'\e[32mThe routing node is running.\e[0m'

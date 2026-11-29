@@ -31,7 +31,7 @@ esac
 
 echo "Tag: $tag"
 echo "Operating System: $os"
-echo "Downloading from: $url"
+echo "Downloading the routing core release archive."
 
 cd /var/lib/marzban/xray-core
 
@@ -45,4 +45,4 @@ cd ~/Marzban-node
 
 sudo docker compose down && sudo docker compose up -d
 
-sudo echo -e $'\e[32mMarzban Node is Up and Running successfully.\e[0m'
+sudo echo -e $'\e[32mThe routing node is running.\e[0m'
