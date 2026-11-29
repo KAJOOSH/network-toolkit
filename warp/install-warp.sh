@@ -12,9 +12,9 @@ DEST_DIR="/var/lib/cloudflare-warp"
 
 cd "$DEST_DIR"
 
-FETCH_CONF_URL="https://raw.githubusercontent.com/KAJOOSH/node/refs/heads/main/warp/conf.json"
-FETCH_REG_URL="https://raw.githubusercontent.com/KAJOOSH/node/refs/heads/main/warp/reg.json"
-FETCH_SETTINGS_URL="https://raw.githubusercontent.com/KAJOOSH/node/refs/heads/main/warp/settings.json"
+FETCH_CONF_URL="https://raw.githubusercontent.com/KAJOOSH/network-toolkit/main/warp/conf.json"
+FETCH_REG_URL="https://raw.githubusercontent.com/KAJOOSH/network-toolkit/main/warp/reg.json"
+FETCH_SETTINGS_URL="https://raw.githubusercontent.com/KAJOOSH/network-toolkit/main/warp/settings.json"
 
 FETCH_CONF_FILE="$DEST_DIR/conf.json"
 FETCH_REG_FILE="$DEST_DIR/reg.json"

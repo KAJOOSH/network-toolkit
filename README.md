@@ -1,11 +1,11 @@
-# Routing node tools
+# Network Toolkit
 
 ## New installations
 
 Run the installer on an Ubuntu host. It supports x86-64 and ARM64 and downloads every HaGeZi GeoData package from the latest release in one archive.
 
 ```bash
-wget -O install-node.sh https://raw.githubusercontent.com/KAJOOSH/node/main/install-node.sh && bash install-node.sh
+wget -O install-node.sh https://raw.githubusercontent.com/KAJOOSH/network-toolkit/main/install-node.sh && bash install-node.sh
 ```
 
 ## Existing installations
@@ -13,7 +13,7 @@ wget -O install-node.sh https://raw.githubusercontent.com/KAJOOSH/node/main/inst
 Run this on each host running a node. The script downloads and verifies the whole archive, then restarts the node once and checks that the container can read every package. Connections through that node may briefly drop during the restart.
 
 ```bash
-wget -O update-tif-medium.sh https://raw.githubusercontent.com/KAJOOSH/node/main/update-tif-medium.sh && sudo bash update-tif-medium.sh
+wget -O update-tif-medium.sh https://raw.githubusercontent.com/KAJOOSH/network-toolkit/main/update-tif-medium.sh && sudo bash update-tif-medium.sh
 ```
 
 If Docker finds multiple nodes, run `sudo bash update-tif-medium.sh --container NAME` for each one. The assets directory must be mounted persistently. Use `--assets-dir /path/to/geodata` for a file-only update.
@@ -25,7 +25,7 @@ Download the files on the panel and every node that receives its routing configu
 On the panel host, pass the absolute path of the assets directory mounted in the container:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/KAJOOSH/node/main/update-tif-medium.sh \
+curl -fsSL https://raw.githubusercontent.com/KAJOOSH/network-toolkit/main/update-tif-medium.sh \
   -o update-tif-medium.sh && sudo bash update-tif-medium.sh --assets-dir /path/to/geodata
 ```
 
@@ -61,21 +61,21 @@ The [HaGeZi package guide](https://github.com/KAJOOSH/HaGeZi-GeoData-blocklists#
 
 #### block-all-except-iran
 ```bash
-wget https://raw.githubusercontent.com/KAJOOSH/node/refs/heads/main/block-all-except-iran.sh && chmod +x block-all-except-iran.sh && bash block-all-except-iran.sh
+wget https://raw.githubusercontent.com/KAJOOSH/network-toolkit/main/block-all-except-iran.sh && chmod +x block-all-except-iran.sh && bash block-all-except-iran.sh
 ```
 #### Update the routing core manually
 ```bash
-wget https://raw.githubusercontent.com/KAJOOSH/node/main/update-core.sh && chmod +x update-core.sh && bash update-core.sh
+wget https://raw.githubusercontent.com/KAJOOSH/network-toolkit/main/update-core.sh && chmod +x update-core.sh && bash update-core.sh
 ```
 #### Install the local network connector
 ```bash
-wget https://raw.githubusercontent.com/KAJOOSH/node/refs/heads/main/warp/install-warp.sh && chmod +x install-warp.sh && bash install-warp.sh
+wget https://raw.githubusercontent.com/KAJOOSH/network-toolkit/main/warp/install-warp.sh && chmod +x install-warp.sh && bash install-warp.sh
 ```
 #### enable_root_ssh_key
 ```bash
-wget https://raw.githubusercontent.com/KAJOOSH/node/refs/heads/main/enable_root_ssh_key_SAFE.sh && sudo chmod +x enable_root_ssh_key_SAFE.sh && sudo bash enable_root_ssh_key_SAFE.sh
+wget https://raw.githubusercontent.com/KAJOOSH/network-toolkit/main/enable_root_ssh_key_SAFE.sh && sudo chmod +x enable_root_ssh_key_SAFE.sh && sudo bash enable_root_ssh_key_SAFE.sh
 ```
 #### IPv6 disable
 ```bash
-wget https://raw.githubusercontent.com/KAJOOSH/node/refs/heads/main/IPv6-disable.sh && sudo chmod +x IPv6-disable.sh && sudo bash IPv6-disable.sh
+wget https://raw.githubusercontent.com/KAJOOSH/network-toolkit/main/IPv6-disable.sh && sudo chmod +x IPv6-disable.sh && sudo bash IPv6-disable.sh
 ```
