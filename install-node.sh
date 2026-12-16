@@ -2,7 +2,7 @@
 set -Eeuo pipefail
 IFS=$'\n\t'
 
-readonly INSTALLER_VERSION="2.5.0"
+readonly INSTALLER_VERSION="2.5.1"
 readonly CORE_VERSION="${XRAY_VERSION:-26.3.27}"
 readonly TRUSTED_IP="${TRUSTED_IP:-91.107.178.21}"
 readonly NODE_WORK_DIR="${MARZBAN_NODE_DIR:-${HOME}/Marzban-node}"
@@ -25,6 +25,7 @@ readonly OS_RELEASE_FILE="${INSTALLER_OS_RELEASE_FILE:-/etc/os-release}"
 readonly APT_LOCK_TIMEOUT="${APT_LOCK_TIMEOUT:-1800}"
 readonly APT_LOCK_POLL="${APT_LOCK_POLL:-3}"
 readonly APT_RETRIES="${APT_RETRIES:-3}"
+readonly SPEEDTEST_APT_LOCK_TIMEOUT=10
 readonly UI_LOG_LINES="${UI_LOG_LINES:-12}"
 
 CURRENT_STAGE_KEY=""
@@ -50,6 +51,7 @@ RESTART_REQUESTED=false
 AUTO_MODE=true
 SETUP_SECURITY=false
 INSTALL_SPEEDTEST=true
+SPEEDTEST_DEFERRED=false
 DOCKER_REPO_FORCE_IPV4=false
 NETWORK_FORCE_IPV4=false
 SPINNER_INDEX=0
@@ -198,7 +200,7 @@ ui_refresh() {
     pct="$(progress_percent)"
     if [[ ! -t 1 || "$UI_ACTIVE" != true ]]; then
         case "$status" in
-            DONE|FAILED|COMPLETE) printf '[%3d%%] %-8s %s\n' "$pct" "$status" "$CURRENT_STAGE_TITLE" ;;
+            DONE|FAILED|DEFERRED|COMPLETE) printf '[%3d%%] %-8s %s\n' "$pct" "$status" "$CURRENT_STAGE_TITLE" ;;
         esac
         return 0
     fi
@@ -533,6 +535,10 @@ run_package_cmd() {
     local apt_lock_error='^E: Could not get lock .+(\. It is held by process [0-9]+| - open \([0-9]+: Resource temporarily unavailable\))'
     local dpkg_lock_error='^dpkg: error: dpkg (frontend lock|database lock|status database( lock)?) (is|was) locked by '
 
+    if [[ "$CURRENT_STAGE_KEY" == speedtest ]] && (( timeout > SPEEDTEST_APT_LOCK_TIMEOUT )); then
+        timeout=$SPEEDTEST_APT_LOCK_TIMEOUT
+    fi
+
     # Let APT/dpkg acquire the locks they need and retry only on contention.
     while true; do
         if run_cmd "$@"; then
@@ -549,6 +555,11 @@ run_package_cmd() {
         fi
         elapsed=$(( SECONDS - wait_started ))
         if (( elapsed >= timeout )); then
+            if [[ "$CURRENT_STAGE_KEY" == speedtest ]]; then
+                SPEEDTEST_DEFERRED=true
+                log_warn "Ookla Speedtest deferred after ${timeout}s waiting for APT/dpkg lock. $lock_error"
+                return "$rc"
+            fi
             fatal "Timed out after ${timeout}s waiting for APT/dpkg lock. $lock_error"
         fi
         CURRENT_ACTION="Waiting for APT/dpkg lock (${elapsed}s/${timeout}s)"
@@ -578,10 +589,10 @@ apt_exec() {
         else
             rc=$?
         fi
-        if (( attempt < APT_RETRIES )); then
-            sleep 2
-            repair_dpkg_if_needed || true
-        fi
+        if (( attempt == APT_RETRIES )) || [[ "$SPEEDTEST_DEFERRED" == true ]]; then break; fi
+        sleep 2
+        repair_dpkg_if_needed || true
+        if [[ "$SPEEDTEST_DEFERRED" == true ]]; then break; fi
     done
     return "$rc"
 }
@@ -872,21 +883,24 @@ speedtest_supported_by_policy() {
 
 install_speedtest() {
     local key_tmp
+    local -a packages=(speedtest)
     CURRENT_ACTION="Checking Ookla Speedtest"; set_stage_progress 15
     if [[ "$INSTALL_SPEEDTEST" != true ]]; then return 0; fi
     if command -v speedtest >/dev/null 2>&1; then return 0; fi
     if ! speedtest_supported_by_policy; then return 0; fi
-    if dpkg-query -W -f='${Status}' speedtest-cli 2>/dev/null | grep -q 'ok installed'; then apt_remove speedtest-cli; fi
-    apt_install ca-certificates curl gnupg apt-transport-https
-    key_tmp="$(mktemp)"
+    apt_install ca-certificates curl gnupg apt-transport-https || return
+    key_tmp="$(mktemp)" || return
     cleanup_files+=("$key_tmp")
     CURRENT_ACTION="Configuring Ookla repository"; set_stage_progress 50
     download_url https://packagecloud.io/ookla/speedtest-cli/gpgkey "$key_tmp" || fatal "Unable to download Ookla repository signing key."
-    run_cmd "${SUDO[@]}" gpg --batch --yes --dearmor -o /usr/share/keyrings/ookla-speedtest-archive-keyring.gpg "$key_tmp"
-    printf '%s\n' 'deb [signed-by=/usr/share/keyrings/ookla-speedtest-archive-keyring.gpg] https://packagecloud.io/ookla/speedtest-cli/ubuntu/ jammy main' | "${SUDO[@]}" tee /etc/apt/sources.list.d/ookla_speedtest-cli.list >/dev/null
+    run_cmd "${SUDO[@]}" gpg --batch --yes --dearmor -o /usr/share/keyrings/ookla-speedtest-archive-keyring.gpg "$key_tmp" || return
+    printf '%s\n' 'deb [signed-by=/usr/share/keyrings/ookla-speedtest-archive-keyring.gpg] https://packagecloud.io/ookla/speedtest-cli/ubuntu/ jammy main' | "${SUDO[@]}" tee /etc/apt/sources.list.d/ookla_speedtest-cli.list >/dev/null || return
     CURRENT_ACTION="Installing Ookla Speedtest"; set_stage_progress 75
-    apt_update
-    apt_install speedtest
+    apt_update || return
+    if dpkg-query -W -f='${Status}' speedtest-cli 2>/dev/null | grep -q 'ok installed'; then
+        packages+=(speedtest-cli-)
+    fi
+    apt_install "${packages[@]}" || return
     set_stage_progress 92
 }
 
@@ -1085,10 +1099,10 @@ start_node() {
     fatal "The routing node container stopped."
 }
 
-STAGE_KEYS=(base_dependencies docker security speedtest repository assets client_certificate xray_core compose marzban_node)
-STAGE_TITLES=("Base packages / APT" "Docker + Compose" "UFW security" "Ookla Speedtest" "Node service repository" "GeoData files" "SSL client certificate" "Routing core" "Docker Compose file" "Start routing node")
-STAGE_RUNNERS=(install_base_dependencies install_docker apply_security_choice install_speedtest prepare_node_repo install_assets install_client_certificate install_routing_core generate_compose start_node)
-STAGE_VERIFIERS=(verify_base_dependencies verify_docker verify_security_choice verify_speedtest verify_node_repo verify_assets verify_client_certificate verify_routing_core verify_compose verify_node_running)
+STAGE_KEYS=(base_dependencies docker security repository assets client_certificate xray_core compose marzban_node speedtest)
+STAGE_TITLES=("Base packages / APT" "Docker + Compose" "UFW security" "Node service repository" "GeoData files" "SSL client certificate" "Routing core" "Docker Compose file" "Start routing node" "Ookla Speedtest")
+STAGE_RUNNERS=(install_base_dependencies install_docker apply_security_choice prepare_node_repo install_assets install_client_certificate install_routing_core generate_compose start_node install_speedtest)
+STAGE_VERIFIERS=(verify_base_dependencies verify_docker verify_security_choice verify_node_repo verify_assets verify_client_certificate verify_routing_core verify_compose verify_node_running verify_speedtest)
 TOTAL_STAGES="${#STAGE_KEYS[@]}"
 
 reconcile_checkpoints() {
@@ -1127,7 +1141,7 @@ show_status() {
 }
 
 run_stage() {
-    local index="$1" key title runner verifier
+    local index="$1" key title runner verifier rc=0
     key="${STAGE_KEYS[$index]}"; title="${STAGE_TITLES[$index]}"; runner="${STAGE_RUNNERS[$index]}"; verifier="${STAGE_VERIFIERS[$index]}"
     CURRENT_STAGE_KEY="$key"
     CURRENT_STAGE_TITLE="$title"
@@ -1143,7 +1157,22 @@ run_stage() {
         return 0
     fi
     ui_refresh RUNNING
-    "$runner"
+    if [[ "$key" == speedtest ]]; then
+        "$runner" || rc=$?
+        if [[ "$SPEEDTEST_DEFERRED" == true ]]; then
+            STAGE_PROGRESS=100
+            CURRENT_ACTION="Deferred: $title"
+            set_progress_detail "APT/dpkg is busy. Speedtest will be retried on the next run."
+            ui_refresh DEFERRED
+            return 0
+        fi
+        if (( rc != 0 )); then
+            LAST_COMMAND_RC="$rc"
+            fatal "Unable to install Ookla Speedtest."
+        fi
+    else
+        "$runner"
+    fi
     STAGE_PROGRESS=92
     CURRENT_ACTION="Verifying: $title"
     ui_refresh VERIFYING
@@ -1167,11 +1196,14 @@ show_summary() {
     CURRENT_STAGE_NUMBER="$TOTAL_STAGES"
     STAGE_PROGRESS=100
     CURRENT_ACTION="The routing node is installed and running"
-    set_progress_detail "All ${TOTAL_STAGES} steps completed"
+    set_progress_detail "${COMPLETED_COUNT}/${TOTAL_STAGES} steps completed"
     ui_refresh COMPLETE
     ip="$(curl -4fsS --connect-timeout 5 --max-time 10 https://api.ipify.org 2>/dev/null || true)"
     ui_shutdown
     printf '\nInstallation completed successfully.\n'
+    if [[ "$SPEEDTEST_DEFERRED" == true ]]; then
+        printf 'Ookla Speedtest deferred because APT/dpkg is busy. Run the installer again to retry Speedtest.\n'
+    fi
     [[ -n "$ip" ]] && printf 'Public IPv4: %s\n' "$ip"
     printf 'Log file: %s\n' "$RUN_LOG"
 }
