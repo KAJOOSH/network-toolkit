@@ -370,13 +370,22 @@ run_cmd() {
     CURRENT_ACTION="$command_text"
     ACTIVE_OUTPUT_FILE="$tmp"
     internal_log CMD "$command_text"
-    "$@" >"$tmp" 2>&1 &
-    pid=$!
-    while kill -0 "$pid" 2>/dev/null; do
-        ui_refresh RUNNING || true
-        sleep 0.4
-    done
-    if wait "$pid"; then rc=0; else rc=$?; fi
+    # Keep any sudo password prompt visible and attached to the terminal.
+    if [[ "$1" == sudo ]] && ! sudo -n -v >/dev/null 2>&1; then
+        ui_shutdown
+        printf 'Running %s\n' "$command_text" >&2
+        if "$@" </dev/null >"$tmp" 2>&1; then rc=0; else rc=$?; fi
+        ui_init
+    else
+        if [[ "$1" == sudo ]]; then set -- sudo -n "${@:2}"; fi
+        "$@" >"$tmp" 2>&1 &
+        pid=$!
+        while kill -0 "$pid" 2>/dev/null; do
+            ui_refresh RUNNING || true
+            sleep 0.4
+        done
+        if wait "$pid"; then rc=0; else rc=$?; fi
+    fi
     if [[ -n "${RUN_LOG:-}" ]]; then
         {
             printf '\n[COMMAND] %s\n' "$command_text"
@@ -514,68 +523,63 @@ SETUP_SECURITY=false
 INSTALL_SPEEDTEST=true
 save_settings
 
-apt_env=(env DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a UCF_FORCE_CONFFOLD=1)
+apt_env=(env LC_ALL=C DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a UCF_FORCE_CONFFOLD=1)
 apt_yes=(-y)
 apt_dpkg_opts=(-o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold)
 
-get_package_manager_lock_holders() {
-    local locks=(/var/lib/dpkg/lock-frontend /var/lib/dpkg/lock /var/lib/apt/lists/lock /var/cache/apt/archives/lock) lock
-    if command -v fuser >/dev/null 2>&1; then
-        {
-            for lock in "${locks[@]}"; do
-                [[ -e "$lock" ]] || continue
-                "${SUDO[@]}" fuser "$lock" 2>/dev/null || true
-            done
-        } | tr ' ' '\n' | grep -E '^[0-9]+$' | sort -nu || true
-    else
-        "${SUDO[@]}" ps -eo pid=,comm=,args= | awk -v self="$$" '{ pid=$1; comm=$2; if (pid == self || comm == "awk" || comm == "ps" || comm == "sudo") next; if (comm ~ /^(apt|apt-get|dpkg|dpkg-deb|unattended-upgr|packagekitd)$/ || $0 ~ /[\/]usr[\/]lib[\/]apt[\/]apt\.systemd\.daily/ || $0 ~ /[\/]usr[\/]bin[\/]unattended-upgrade/) print pid; }' | sort -nu || true
-    fi
-}
+run_package_cmd() {
+    local wait_started=-1 elapsed delay rc lock_error
+    local timeout=$(( 10#$APT_LOCK_TIMEOUT ))
+    local apt_lock_error='^E: Could not get lock .+(\. It is held by process [0-9]+| - open \([0-9]+: Resource temporarily unavailable\))'
+    local dpkg_lock_error='^dpkg: error: dpkg (frontend lock|database lock|status database( lock)?) (is|was) locked by '
 
-wait_for_package_manager() {
-    local start now elapsed holders holder_text
-    start="$(date +%s)"
+    # Let APT/dpkg acquire the locks they need and retry only on contention.
     while true; do
-        holders="$(get_package_manager_lock_holders)"
-        if [[ -z "$holders" ]]; then
-            set_progress_detail ""
+        if run_cmd "$@"; then
             return 0
+        else
+            rc=$?
         fi
-        now="$(date +%s)"
-        elapsed=$(( now - start ))
-        holder_text="$(printf '%s' "$holders" | tr '\n' ',' | sed 's/,$//')"
-        if (( elapsed >= APT_LOCK_TIMEOUT )); then
-            LAST_COMMAND_TEXT="Waiting for apt/dpkg lock held by PID(s): $holder_text"
-            LAST_COMMAND_RC=1
-            return 1
+        lock_error="$(grep -m1 -E -e "$apt_lock_error" -e "$dpkg_lock_error" "$LAST_COMMAND_LOG")" || return "$rc"
+        if (( wait_started < 0 )); then
+            wait_started=$SECONDS
+            if [[ "$UI_ACTIVE" != true ]] && (( timeout > 0 )); then
+                printf 'Waiting up to %ss for APT/dpkg lock. %s\n' "$timeout" "$lock_error" >&2
+            fi
         fi
-        set_progress_detail "Waiting for APT lock: PID ${holder_text}, ${elapsed}s"
-        CURRENT_ACTION="Waiting for apt/dpkg"
+        elapsed=$(( SECONDS - wait_started ))
+        if (( elapsed >= timeout )); then
+            fatal "Timed out after ${timeout}s waiting for APT/dpkg lock. $lock_error"
+        fi
+        CURRENT_ACTION="Waiting for APT/dpkg lock (${elapsed}s/${timeout}s)"
+        set_progress_detail "${lock_error#E: Could not get lock }"
         ui_refresh WAITING || true
-        sleep "$APT_LOCK_POLL"
+
+        delay=$(( timeout - elapsed ))
+        if (( delay > APT_LOCK_POLL )); then delay=$APT_LOCK_POLL; fi
+        sleep "$delay"
+        rm -f -- "$LAST_COMMAND_LOG"
+        set_progress_detail ""
     done
 }
 
 repair_dpkg_if_needed() {
     local audit
-    audit="$("${SUDO[@]}" dpkg --audit 2>&1 || true)"
+    audit="$("${SUDO[@]}" dpkg --audit)" || return 1
     [[ -n "$audit" ]] || return 0
-    wait_for_package_manager
-    run_cmd "${SUDO[@]}" env DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a UCF_FORCE_CONFFOLD=1 dpkg --force-confdef --force-confold --configure -a
+    run_package_cmd "${SUDO[@]}" "${apt_env[@]}" dpkg --force-confdef --force-confold --configure -a
 }
 
 apt_exec() {
     local attempt rc=1
     for (( attempt=1; attempt<=APT_RETRIES; attempt++ )); do
-        wait_for_package_manager || return 1
-        if run_cmd "${SUDO[@]}" "${apt_env[@]}" apt-get -o "DPkg::Lock::Timeout=${APT_LOCK_TIMEOUT}" -o Acquire::Retries=4 "$@"; then
+        if run_package_cmd "${SUDO[@]}" "${apt_env[@]}" apt-get -o DPkg::Lock::Timeout=0 -o Acquire::Retries=4 "$@"; then
             return 0
         else
             rc=$?
         fi
         if (( attempt < APT_RETRIES )); then
             sleep 2
-            wait_for_package_manager || return 1
             repair_dpkg_if_needed || true
         fi
     done
